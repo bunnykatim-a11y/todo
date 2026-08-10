@@ -61,8 +61,13 @@
     };
 
     const service = getReminderService();
-    if (service && typeof service.restoreReminders === 'function') {
-      service.restoreReminders(tasks);
+    if (service) {
+      if (typeof service.initNotificationSystem === 'function') {
+        service.initNotificationSystem();
+      }
+      if (typeof service.restoreReminders === 'function') {
+        service.restoreReminders(tasks);
+      }
     }
   }
 
