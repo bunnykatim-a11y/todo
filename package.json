@@ -8,13 +8,16 @@
     "start": "electron .",
     "dev": "electron .",
     "build": "esbuild src/reminderService.js --bundle --outfile=js/reminderService.js --format=iife --global-name=ReminderServiceModule",
+    "predeploy": "npm run build",
+    "deploy": "gh-pages -d . -m \"Deploy to GitHub Pages\"",
     "build:electron": "electron-builder --win -c.forceCodeSigning=false",
     "dist": "electron-builder --win -c.forceCodeSigning=false"
   },
   "devDependencies": {
     "electron": "^31.3.1",
     "electron-builder": "^24.13.3",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "gh-pages": "^6.3.0"
   },
   "build": {
     "appId": "com.todolist.app",
