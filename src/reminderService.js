@@ -12,6 +12,27 @@ let activeAlarmTaskId = null;
 let activeAlarmAudioElement = null;
 
 /**
+ * Format ISO datetime string for display in notifications
+ * @param {string} isoString 
+ * @returns {string}
+ */
+function formatReminderTime(isoString) {
+  if (!isoString) return '';
+  const date = new Date(isoString);
+  if (isNaN(date.getTime())) return '';
+
+  const now = new Date();
+  const isToday = date.toDateString() === now.toDateString();
+
+  const timeStr = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
+  if (isToday) {
+    return `Today at ${timeStr}`;
+  }
+  const dateStr = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${dateStr} at ${timeStr}`;
+}
+
+/**
  * Generate a unique 32-bit positive integer ID from taskId string
  * for Android LocalNotifications API.
  * @param {string|number} taskId 
@@ -28,25 +49,25 @@ function getNotificationId(taskId) {
 }
 
 /**
- * Setup Android Notification Channel & Action Types for Alarm Reminders
+ * Setup Android Notification Channel & Action Types for System Tray / Status Bar
  */
 async function setupAlarmChannelAndActions() {
   try {
     if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
-      // Create high-priority alarm notification channel
+      // Create high-priority alarm notification channel for system tray & heads-up alerts
       await LocalNotifications.createChannel({
         id: 'todo_alarm_channel',
         name: 'Todo Alarm Reminders',
         description: 'Loud alarm sound notifications for scheduled task reminders',
-        importance: 5, // MAX importance (heads-up / lockscreen display)
-        visibility: 1, // PUBLIC on lockscreen
+        importance: 5, // MAX importance (status bar & heads-up display)
+        visibility: 1, // PUBLIC on lockscreen & status bar
         sound: 'alarm.wav',
         vibration: true,
         lights: true,
         lightColor: '#6366f1'
       });
 
-      // Register Stop and Snooze action buttons
+      // Register Stop and Snooze action buttons in notification tray
       await LocalNotifications.registerActionTypes({
         types: [
           {
@@ -54,13 +75,12 @@ async function setupAlarmChannelAndActions() {
             actions: [
               {
                 id: 'stop',
-                title: 'Stop',
-                foreground: false,
-                destructive: true
+                title: '⏹️ Stop',
+                foreground: false
               },
               {
                 id: 'snooze',
-                title: 'Snooze (5m)',
+                title: '💤 Snooze (5m)',
                 foreground: false
               }
             ]
@@ -68,7 +88,7 @@ async function setupAlarmChannelAndActions() {
         ]
       });
 
-      // Listen for notification action clicks (Stop / Snooze)
+      // Listen for notification action clicks from status bar / notification shade
       LocalNotifications.removeAllListeners();
       await LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
         const { actionId, notification } = event;
@@ -80,7 +100,7 @@ async function setupAlarmChannelAndActions() {
         } else if (actionId === 'snooze') {
           handleSnoozeAlarm(taskId, taskText);
         } else {
-          // User clicked notification body -> bring up alarm overlay & play alarm
+          // User clicked notification body in status bar -> trigger alarm sound & UI
           startAlarmSound(taskId, taskText);
         }
       });
@@ -130,7 +150,7 @@ function startAlarmSound(taskId, taskText) {
     console.warn('HTML5 Audio error:', e);
   }
 
-  // 2. Web Audio API synthesized repeating alarm clock tone loop
+  // 2. Web Audio API synthesized repeating alarm tone loop
   try {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (AudioContextClass) {
@@ -187,7 +207,7 @@ function startAlarmSound(taskId, taskText) {
     }
   }
 
-  // 4. Render foreground Alarm modal overlay
+  // 4. Render foreground Alarm modal overlay if app is open
   triggerAlarmUI(taskId, taskText);
 }
 
@@ -268,6 +288,46 @@ async function handleSnoozeAlarm(taskId, taskText) {
     // Schedule standalone snooze reminder
     await scheduleReminder({ id: taskId, text: taskText || 'Todo Reminder', reminderAt: snoozeTime });
   }
+
+  // Display Snooze Confirmation Notification
+  showSnoozeConfirmation(taskText);
+}
+
+/**
+ * Display confirmation notification when a reminder is snoozed.
+ * @param {string} taskText 
+ */
+async function showSnoozeConfirmation(taskText) {
+  const title = 'To-Do List';
+  const message = `Reminder for "${taskText || 'Task'}" snoozed for 5 minutes.`;
+
+  if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
+    try {
+      const confirmId = Math.floor(Math.random() * 900000) + 100000;
+      await LocalNotifications.schedule({
+        notifications: [
+          {
+            id: confirmId,
+            title: title,
+            body: message,
+            schedule: { at: new Date(Date.now() + 200) },
+            channelId: 'todo_alarm_channel'
+          }
+        ]
+      });
+    } catch (e) {
+      console.warn('Failed to schedule snooze confirmation:', e);
+    }
+  } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      new Notification(title, {
+        body: message,
+        icon: 'icons/icon.png'
+      });
+    } catch (e) {
+      console.warn('Web notification error:', e);
+    }
+  }
 }
 
 /**
@@ -288,11 +348,11 @@ function triggerAlarmUI(taskId, taskText) {
   modal.innerHTML = `
     <div class="alarm-modal-card">
       <div class="alarm-modal-icon">⏰</div>
-      <h2 class="alarm-modal-title">Todo Reminder</h2>
+      <h2 class="alarm-modal-title">To-Do List • Todo Reminder</h2>
       <p class="alarm-modal-body">${escapeHtml(taskText || 'You have a scheduled reminder.')}</p>
       <div class="alarm-modal-actions">
         <button id="alarmBtnStop" class="alarm-btn alarm-btn-stop">⏹️ Stop</button>
-        <button id="alarmBtnSnooze" class="alarm-btn alarm-btn-snooze">💤 Snooze 5m</button>
+        <button id="alarmBtnSnooze" class="alarm-btn alarm-btn-snooze">💤 Snooze (5m)</button>
       </div>
     </div>
   `;
@@ -335,10 +395,14 @@ async function scheduleReminder(task) {
 
   const notifId = getNotificationId(task.id);
 
-  // Cancel prior reminder to prevent duplicates (Requirement 13)
+  // Cancel prior reminder to prevent duplicates
   await cancelReminder(task.id);
 
-  // 1. Android Native Exact Alarm via Capacitor LocalNotifications
+  const formattedTime = formatReminderTime(task.reminderAt);
+  const notifTitle = 'To-Do List • Todo Reminder';
+  const notifBody = `${task.text}\n⏰ ${formattedTime}`;
+
+  // 1. Android Native Exact Alarm via Capacitor LocalNotifications (System Notification Bar)
   if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
     try {
       await setupAlarmChannelAndActions();
@@ -348,16 +412,17 @@ async function scheduleReminder(task) {
         notifications: [
           {
             id: notifId,
-            title: 'Todo Reminder',
-            body: task.text,
+            title: notifTitle,
+            body: notifBody,
             schedule: {
               at: reminderDate,
-              allowWhileIdle: true // Exact alarm execution
+              allowWhileIdle: true // Exact alarm execution in Doze mode
             },
             channelId: 'todo_alarm_channel',
             actionTypeId: 'ALARM_ACTIONS',
             sound: 'alarm.wav',
-            ongoing: true, // Keep notification active until user stops/snoozes
+            ongoing: false,
+            autoCancel: true,
             extra: {
               taskId: task.id,
               text: task.text,
@@ -371,7 +436,7 @@ async function scheduleReminder(task) {
     }
   }
 
-  // 2. JS In-App Alarm Timer for web / open app
+  // 2. JS In-App Alarm Timer & Web Notification fallback
   const timerId = setTimeout(() => {
     startAlarmSound(task.id, task.text);
     triggerWebNotification(task);
@@ -382,13 +447,14 @@ async function scheduleReminder(task) {
 }
 
 /**
- * Display Web / Desktop Notification with Stop / Snooze actions
+ * Display Web / Desktop Notification with Stop / Snooze actions in system tray
  * @param {Object} task 
  */
 function triggerWebNotification(task) {
-  const title = 'Todo Reminder';
+  const formattedTime = formatReminderTime(task.reminderAt);
+  const title = 'To-Do List • Todo Reminder';
   const options = {
-    body: task.text,
+    body: `${task.text}\n⏰ ${formattedTime}`,
     icon: 'icons/icon.png',
     tag: `reminder-${task.id}`,
     requireInteraction: true,

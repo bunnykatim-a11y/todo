@@ -7,9 +7,9 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron .",
-    "build": "esbuild src/reminderService.js --bundle --outfile=js/reminderService.js --format=iife --global-name=ReminderServiceModule",
+    "build": "node scripts/build-web.js",
     "predeploy": "npm run build",
-    "deploy": "gh-pages -d . -m \"Deploy to GitHub Pages\"",
+    "deploy": "gh-pages -d dist-web -m \"Deploy to GitHub Pages\"",
     "build:electron": "electron-builder --win -c.forceCodeSigning=false",
     "dist": "electron-builder --win -c.forceCodeSigning=false"
   },
