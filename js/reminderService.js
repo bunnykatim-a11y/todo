@@ -745,6 +745,19 @@ var ReminderServiceModule = (() => {
   var vibrateInterval = null;
   var activeAlarmTaskId = null;
   var activeAlarmAudioElement = null;
+  function formatReminderTime(isoString) {
+    if (!isoString) return "";
+    const date = new Date(isoString);
+    if (isNaN(date.getTime())) return "";
+    const now = /* @__PURE__ */ new Date();
+    const isToday = date.toDateString() === now.toDateString();
+    const timeStr = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", hour12: true });
+    if (isToday) {
+      return `Today at ${timeStr}`;
+    }
+    const dateStr = date.toLocaleDateString([], { month: "short", day: "numeric" });
+    return `${dateStr} at ${timeStr}`;
+  }
   function getNotificationId(taskId) {
     let hash = 0;
     const str = String(taskId);
@@ -762,9 +775,9 @@ var ReminderServiceModule = (() => {
           name: "Todo Alarm Reminders",
           description: "Loud alarm sound notifications for scheduled task reminders",
           importance: 5,
-          // MAX importance (heads-up / lockscreen display)
+          // MAX importance (status bar & heads-up display)
           visibility: 1,
-          // PUBLIC on lockscreen
+          // PUBLIC on lockscreen & status bar
           sound: "alarm.wav",
           vibration: true,
           lights: true,
@@ -777,13 +790,12 @@ var ReminderServiceModule = (() => {
               actions: [
                 {
                   id: "stop",
-                  title: "Stop",
-                  foreground: false,
-                  destructive: true
+                  title: "\u23F9\uFE0F Stop",
+                  foreground: false
                 },
                 {
                   id: "snooze",
-                  title: "Snooze (5m)",
+                  title: "\u{1F4A4} Snooze (5m)",
                   foreground: false
                 }
               ]
@@ -937,6 +949,38 @@ var ReminderServiceModule = (() => {
     } else {
       await scheduleReminder({ id: taskId, text: taskText || "Todo Reminder", reminderAt: snoozeTime });
     }
+    showSnoozeConfirmation(taskText);
+  }
+  async function showSnoozeConfirmation(taskText) {
+    const title = "To-Do List";
+    const message = `Reminder for "${taskText || "Task"}" snoozed for 5 minutes.`;
+    if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
+      try {
+        const confirmId = Math.floor(Math.random() * 9e5) + 1e5;
+        await LocalNotifications.schedule({
+          notifications: [
+            {
+              id: confirmId,
+              title,
+              body: message,
+              schedule: { at: new Date(Date.now() + 200) },
+              channelId: "todo_alarm_channel"
+            }
+          ]
+        });
+      } catch (e) {
+        console.warn("Failed to schedule snooze confirmation:", e);
+      }
+    } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try {
+        new Notification(title, {
+          body: message,
+          icon: "icons/icon.png"
+        });
+      } catch (e) {
+        console.warn("Web notification error:", e);
+      }
+    }
   }
   function triggerAlarmUI(taskId, taskText) {
     if (typeof document === "undefined") return;
@@ -948,11 +992,11 @@ var ReminderServiceModule = (() => {
     modal.innerHTML = `
     <div class="alarm-modal-card">
       <div class="alarm-modal-icon">\u23F0</div>
-      <h2 class="alarm-modal-title">Todo Reminder</h2>
+      <h2 class="alarm-modal-title">To-Do List \u2022 Todo Reminder</h2>
       <p class="alarm-modal-body">${escapeHtml(taskText || "You have a scheduled reminder.")}</p>
       <div class="alarm-modal-actions">
         <button id="alarmBtnStop" class="alarm-btn alarm-btn-stop">\u23F9\uFE0F Stop</button>
-        <button id="alarmBtnSnooze" class="alarm-btn alarm-btn-snooze">\u{1F4A4} Snooze 5m</button>
+        <button id="alarmBtnSnooze" class="alarm-btn alarm-btn-snooze">\u{1F4A4} Snooze (5m)</button>
       </div>
     </div>
   `;
@@ -987,6 +1031,10 @@ var ReminderServiceModule = (() => {
     }
     const notifId = getNotificationId(task.id);
     await cancelReminder(task.id);
+    const formattedTime = formatReminderTime(task.reminderAt);
+    const notifTitle = "To-Do List \u2022 Todo Reminder";
+    const notifBody = `${task.text}
+\u23F0 ${formattedTime}`;
     if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
       try {
         await setupAlarmChannelAndActions();
@@ -995,18 +1043,18 @@ var ReminderServiceModule = (() => {
           notifications: [
             {
               id: notifId,
-              title: "Todo Reminder",
-              body: task.text,
+              title: notifTitle,
+              body: notifBody,
               schedule: {
                 at: reminderDate,
                 allowWhileIdle: true
-                // Exact alarm execution
+                // Exact alarm execution in Doze mode
               },
               channelId: "todo_alarm_channel",
               actionTypeId: "ALARM_ACTIONS",
               sound: "alarm.wav",
-              ongoing: true,
-              // Keep notification active until user stops/snoozes
+              ongoing: false,
+              autoCancel: true,
               extra: {
                 taskId: task.id,
                 text: task.text,
@@ -1027,9 +1075,11 @@ var ReminderServiceModule = (() => {
     activeTimers.set(task.id, timerId);
   }
   function triggerWebNotification(task) {
-    const title = "Todo Reminder";
+    const formattedTime = formatReminderTime(task.reminderAt);
+    const title = "To-Do List \u2022 Todo Reminder";
     const options = {
-      body: task.text,
+      body: `${task.text}
+\u23F0 ${formattedTime}`,
       icon: "icons/icon.png",
       tag: `reminder-${task.id}`,
       requireInteraction: true,

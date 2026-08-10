@@ -478,4 +478,27 @@ body {
   border-color: var(--primary-accent);
 }
 
+/* Mobile Responsive Layout Fix */
+@media (max-width: 600px) {
+  .add-task-form {
+    flex-direction: column;
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .add-task-form #taskInput,
+  .add-task-form .reminder-input,
+  .add-task-form .btn-add {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .btn-add {
+    margin-top: 4px;
+    padding: 12px;
+    text-align: center;
+  }
+}
+
+
 
