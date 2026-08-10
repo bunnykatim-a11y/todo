@@ -740,11 +740,34 @@ var ReminderServiceModule = (() => {
   // src/reminderService.js
   init_dist();
   var activeTimers = /* @__PURE__ */ new Map();
+  var swRegistration = null;
   var audioCtx = null;
   var alarmInterval = null;
   var vibrateInterval = null;
   var activeAlarmTaskId = null;
   var activeAlarmAudioElement = null;
+  async function initNotificationSystem() {
+    await requestPermissions();
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      try {
+        swRegistration = await navigator.serviceWorker.register("sw.js");
+        console.log("Service Worker registered for system tray notifications");
+        navigator.serviceWorker.addEventListener("message", (event) => {
+          const data = event.data;
+          if (!data) return;
+          if (data.type === "STOP_ALARM") {
+            handleStopAlarm(data.taskId);
+          } else if (data.type === "SNOOZE_ALARM") {
+            handleSnoozeAlarm(data.taskId, data.text);
+          } else if (data.type === "OPEN_ALARM_UI") {
+            startAlarmSound(data.taskId, data.text);
+          }
+        });
+      } catch (err) {
+        console.warn("Service Worker registration failed:", err);
+      }
+    }
+  }
   function formatReminderTime(isoString) {
     if (!isoString) return "";
     const date = new Date(isoString);
@@ -971,6 +994,16 @@ var ReminderServiceModule = (() => {
       } catch (e) {
         console.warn("Failed to schedule snooze confirmation:", e);
       }
+    } else if (swRegistration && swRegistration.showNotification) {
+      try {
+        swRegistration.showNotification(title, {
+          body: message,
+          icon: "icons/icon.png",
+          tag: `snooze-confirm-${Date.now()}`
+        });
+      } catch (e) {
+        console.warn("SW notification error:", e);
+      }
     } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
       try {
         new Notification(title, {
@@ -1081,22 +1114,26 @@ var ReminderServiceModule = (() => {
       body: `${task.text}
 \u23F0 ${formattedTime}`,
       icon: "icons/icon.png",
+      badge: "icons/icon.png",
       tag: `reminder-${task.id}`,
       requireInteraction: true,
       actions: [
-        { action: "stop", title: "Stop" },
-        { action: "snooze", title: "Snooze (5m)" }
-      ]
+        { action: "stop", title: "\u23F9\uFE0F Stop" },
+        { action: "snooze", title: "\u{1F4A4} Snooze (5m)" }
+      ],
+      data: { taskId: task.id, text: task.text }
     };
     try {
-      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      if (swRegistration && swRegistration.showNotification) {
+        swRegistration.showNotification(title, options);
+      } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
         const notif = new Notification(title, options);
         notif.onclick = () => {
           startAlarmSound(task.id, task.text);
         };
       }
     } catch (e) {
-      console.warn("Failed to display web notification:", e);
+      console.warn("Failed to display system tray notification:", e);
     }
   }
   async function cancelReminder(taskId) {
@@ -1121,8 +1158,8 @@ var ReminderServiceModule = (() => {
   }
   async function restoreReminders(tasks) {
     if (!Array.isArray(tasks)) return;
+    await initNotificationSystem();
     await setupAlarmChannelAndActions();
-    await requestPermissions();
     for (const task of tasks) {
       if (task && task.reminderAt && !task.completed) {
         const reminderTime = new Date(task.reminderAt).getTime();
@@ -1136,6 +1173,7 @@ var ReminderServiceModule = (() => {
   }
   var reminderService = {
     getNotificationId,
+    initNotificationSystem,
     requestPermissions,
     setupAlarmChannelAndActions,
     scheduleReminder,

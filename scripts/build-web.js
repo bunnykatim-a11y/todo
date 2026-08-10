@@ -13,6 +13,9 @@ if (fs.existsSync(dist)) {
 fs.mkdirSync(dist, { recursive: true });
 
 fs.copyFileSync('index.html', path.join(dist, 'index.html'));
+if (fs.existsSync('sw.js')) {
+  fs.copyFileSync('sw.js', path.join(dist, 'sw.js'));
+}
 
 ['js', 'css', 'assets', 'icons'].forEach(dir => {
   if (fs.existsSync(dir)) {

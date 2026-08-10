@@ -4,12 +4,44 @@ import { Capacitor } from '@capacitor/core';
 // In-app timer map: taskId -> timerId
 const activeTimers = new Map();
 
+// Service Worker registration reference for background system tray notifications
+let swRegistration = null;
+
 // Active alarm playing context
 let audioCtx = null;
 let alarmInterval = null;
 let vibrateInterval = null;
 let activeAlarmTaskId = null;
 let activeAlarmAudioElement = null;
+
+/**
+ * Initialize Service Worker & Request Notification Permissions on App Launch
+ */
+async function initNotificationSystem() {
+  await requestPermissions();
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      swRegistration = await navigator.serviceWorker.register('sw.js');
+      console.log('Service Worker registered for system tray notifications');
+
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        const data = event.data;
+        if (!data) return;
+
+        if (data.type === 'STOP_ALARM') {
+          handleStopAlarm(data.taskId);
+        } else if (data.type === 'SNOOZE_ALARM') {
+          handleSnoozeAlarm(data.taskId, data.text);
+        } else if (data.type === 'OPEN_ALARM_UI') {
+          startAlarmSound(data.taskId, data.text);
+        }
+      });
+    } catch (err) {
+      console.warn('Service Worker registration failed:', err);
+    }
+  }
+}
 
 /**
  * Format ISO datetime string for display in notifications
@@ -111,7 +143,7 @@ async function setupAlarmChannelAndActions() {
 }
 
 /**
- * Request notification permissions if required by platform.
+ * Request notification permissions on launch if required by platform.
  */
 async function requestPermissions() {
   try {
@@ -318,6 +350,16 @@ async function showSnoozeConfirmation(taskText) {
     } catch (e) {
       console.warn('Failed to schedule snooze confirmation:', e);
     }
+  } else if (swRegistration && swRegistration.showNotification) {
+    try {
+      swRegistration.showNotification(title, {
+        body: message,
+        icon: 'icons/icon.png',
+        tag: `snooze-confirm-${Date.now()}`
+      });
+    } catch (e) {
+      console.warn('SW notification error:', e);
+    }
   } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     try {
       new Notification(title, {
@@ -436,7 +478,7 @@ async function scheduleReminder(task) {
     }
   }
 
-  // 2. JS In-App Alarm Timer & Web Notification fallback
+  // 2. Service Worker & JS In-App Alarm Timer for Web / Background PWA
   const timerId = setTimeout(() => {
     startAlarmSound(task.id, task.text);
     triggerWebNotification(task);
@@ -447,7 +489,7 @@ async function scheduleReminder(task) {
 }
 
 /**
- * Display Web / Desktop Notification with Stop / Snooze actions in system tray
+ * Display Web / Desktop System Tray Notification with Stop / Snooze actions
  * @param {Object} task 
  */
 function triggerWebNotification(task) {
@@ -456,23 +498,27 @@ function triggerWebNotification(task) {
   const options = {
     body: `${task.text}\n⏰ ${formattedTime}`,
     icon: 'icons/icon.png',
+    badge: 'icons/icon.png',
     tag: `reminder-${task.id}`,
     requireInteraction: true,
     actions: [
-      { action: 'stop', title: 'Stop' },
-      { action: 'snooze', title: 'Snooze (5m)' }
-    ]
+      { action: 'stop', title: '⏹️ Stop' },
+      { action: 'snooze', title: '💤 Snooze (5m)' }
+    ],
+    data: { taskId: task.id, text: task.text }
   };
 
   try {
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    if (swRegistration && swRegistration.showNotification) {
+      swRegistration.showNotification(title, options);
+    } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       const notif = new Notification(title, options);
       notif.onclick = () => {
         startAlarmSound(task.id, task.text);
       };
     }
   } catch (e) {
-    console.warn('Failed to display web notification:', e);
+    console.warn('Failed to display system tray notification:', e);
   }
 }
 
@@ -511,8 +557,8 @@ async function cancelReminder(taskId) {
 async function restoreReminders(tasks) {
   if (!Array.isArray(tasks)) return;
 
+  await initNotificationSystem();
   await setupAlarmChannelAndActions();
-  await requestPermissions();
 
   for (const task of tasks) {
     if (task && task.reminderAt && !task.completed) {
@@ -528,6 +574,7 @@ async function restoreReminders(tasks) {
 
 const reminderService = {
   getNotificationId,
+  initNotificationSystem,
   requestPermissions,
   setupAlarmChannelAndActions,
   scheduleReminder,
