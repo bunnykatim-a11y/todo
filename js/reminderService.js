@@ -740,21 +740,61 @@ var ReminderServiceModule = (() => {
   // src/reminderService.js
   init_dist();
   var activeTimers = /* @__PURE__ */ new Map();
+  var scheduledTasksMap = /* @__PURE__ */ new Map();
   var swRegistration = null;
   var audioCtx = null;
   var alarmInterval = null;
   var vibrateInterval = null;
   var activeAlarmTaskId = null;
   var activeAlarmAudioElement = null;
+  var preloadedAudio = null;
+  var isAudioPreloaded = false;
+  var userInteracted = false;
+  function setupAudioPreloading() {
+    if (typeof window === "undefined") return;
+    const handleUserInteraction = async () => {
+      if (userInteracted) return;
+      userInteracted = true;
+      console.log("[User Interaction] First user interaction detected. Initializing audio preloading & permissions.");
+      await requestPermissions();
+      preloadAlarmSound();
+    };
+    ["click", "keydown", "touchstart", "pointerdown"].forEach((eventType) => {
+      window.addEventListener(eventType, handleUserInteraction, { once: true });
+    });
+  }
+  function preloadAlarmSound() {
+    if (isAudioPreloaded) return;
+    console.log("[Audio] Preloading alarm sound file: assets/alarm.wav");
+    try {
+      preloadedAudio = new Audio("assets/alarm.wav");
+      preloadedAudio.preload = "auto";
+      preloadedAudio.addEventListener("canplaythrough", () => {
+        isAudioPreloaded = true;
+        console.log("[Audio] Alarm sound file (assets/alarm.wav) preloaded and verified successfully.");
+      }, { once: true });
+      preloadedAudio.addEventListener("error", (err) => {
+        console.error("[Audio] Failed to load sound file from assets/alarm.wav:", err);
+        console.warn("[Audio] Web Audio API synthesized oscillator tone will be used as secondary fallback.");
+      }, { once: true });
+      preloadedAudio.load();
+    } catch (err) {
+      console.error("[Audio] Exception occurred during alarm sound preloading:", err);
+    }
+  }
   async function initNotificationSystem() {
+    console.log("[Notification System] Initializing reminder and notification system...");
+    setupAudioPreloading();
     await requestPermissions();
     if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
       try {
+        console.log("[Service Worker] Registering Service Worker (sw.js)...");
         swRegistration = await navigator.serviceWorker.register("sw.js");
-        console.log("Service Worker registered for system tray notifications");
+        console.log("[Service Worker] Service Worker registered successfully with scope:", swRegistration.scope);
         navigator.serviceWorker.addEventListener("message", (event) => {
           const data = event.data;
           if (!data) return;
+          console.log("[Service Worker] Message received from Service Worker:", data.type, data);
           if (data.type === "STOP_ALARM") {
             handleStopAlarm(data.taskId);
           } else if (data.type === "SNOOZE_ALARM") {
@@ -764,8 +804,10 @@ var ReminderServiceModule = (() => {
           }
         });
       } catch (err) {
-        console.warn("Service Worker registration failed:", err);
+        console.warn("[Service Worker] Service Worker registration failed:", err);
       }
+    } else {
+      console.warn("[Service Worker] Service Worker API not supported in this browser environment.");
     }
   }
   function formatReminderTime(isoString) {
@@ -793,6 +835,7 @@ var ReminderServiceModule = (() => {
   async function setupAlarmChannelAndActions() {
     try {
       if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
+        console.log("[Native Channel] Setting up Capacitor LocalNotification channels and actions.");
         await LocalNotifications.createChannel({
           id: "todo_alarm_channel",
           name: "Todo Alarm Reminders",
@@ -830,6 +873,7 @@ var ReminderServiceModule = (() => {
           const { actionId, notification } = event;
           const taskId = notification?.extra?.taskId || notification?.id;
           const taskText = notification?.extra?.text || notification?.body;
+          console.log(`[Native Channel] Notification action triggered: ${actionId} for task ${taskId}`);
           if (actionId === "stop") {
             handleStopAlarm(taskId);
           } else if (actionId === "snooze") {
@@ -840,35 +884,98 @@ var ReminderServiceModule = (() => {
         });
       }
     } catch (err) {
-      console.warn("Error setting up alarm channel and actions:", err);
+      console.warn("[Native Channel] Error setting up alarm channel and actions:", err);
     }
   }
   async function requestPermissions() {
     try {
       if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
         const status = await LocalNotifications.checkPermissions();
+        console.log(`[Notification Permissions] Capacitor native permission status: ${status.display}`);
         if (status.display !== "granted") {
-          await LocalNotifications.requestPermissions();
+          const req = await LocalNotifications.requestPermissions();
+          console.log(`[Notification Permissions] Capacitor permission request result: ${req.display}`);
+          return req.display;
         }
-      } else if (typeof Notification !== "undefined" && Notification.permission === "default") {
-        await Notification.requestPermission();
+        return status.display;
+      } else if (typeof Notification !== "undefined") {
+        console.log(`[Notification Permissions] Web Notification API status: ${Notification.permission}`);
+        if (Notification.permission === "default") {
+          const perm = await Notification.requestPermission();
+          console.log(`[Notification Permissions] Web Notification request result: ${perm}`);
+          return perm;
+        }
+        return Notification.permission;
+      } else {
+        console.warn("[Notification Permissions] Notification API not supported in this browser.");
+        return "unsupported";
       }
     } catch (err) {
-      console.warn("Error requesting notification permissions:", err);
+      console.warn("[Notification Permissions] Error requesting notification permissions:", err);
+      return "error";
+    }
+  }
+  function triggerAutoplayBlockedNotification(taskId, taskText) {
+    console.warn(`[Audio] Autoplay blocked by browser policy for task ${taskId}. Displaying fallback notification.`);
+    const title = "To-Do List \u2022 Reminder Alert (Audio Restricted)";
+    const message = `\u23F0 ${taskText || "Task Reminder"}
+(Audio playback blocked by browser. Click to view task)`;
+    if (swRegistration && swRegistration.showNotification) {
+      try {
+        swRegistration.showNotification(title, {
+          body: message,
+          icon: "icons/icon.png",
+          tag: `reminder-fallback-${taskId}`,
+          requireInteraction: true,
+          data: { taskId, text: taskText }
+        });
+      } catch (e) {
+        console.warn("[Notification] Failed to show SW autoplay fallback notification:", e);
+      }
+    } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try {
+        const notif = new Notification(title, {
+          body: message,
+          icon: "icons/icon.png",
+          requireInteraction: true
+        });
+        notif.onclick = () => {
+          window.focus();
+          startAlarmSound(taskId, taskText);
+        };
+      } catch (e) {
+        console.warn("[Notification] Failed to show Web autoplay fallback notification:", e);
+      }
     }
   }
   function startAlarmSound(taskId, taskText) {
+    console.log(`[Audio] Starting alarm sound for task ${taskId}: "${taskText || "Todo Task"}"`);
     activeAlarmTaskId = taskId;
     stopAlarmSound();
     activeAlarmTaskId = taskId;
     try {
-      activeAlarmAudioElement = new Audio("assets/alarm.wav");
+      let audioToPlay = preloadedAudio;
+      if (!audioToPlay) {
+        console.log('[Audio] Preloaded audio unavailable. Instantiating new Audio("assets/alarm.wav")');
+        audioToPlay = new Audio("assets/alarm.wav");
+      }
+      activeAlarmAudioElement = audioToPlay;
       activeAlarmAudioElement.loop = true;
-      activeAlarmAudioElement.play().catch((e) => {
-        console.warn("HTML5 Audio play fallback to Web Audio oscillator:", e);
-      });
+      activeAlarmAudioElement.currentTime = 0;
+      const playPromise = activeAlarmAudioElement.play();
+      if (playPromise !== void 0) {
+        playPromise.then(() => {
+          console.log(`[Audio] Alarm sound (assets/alarm.wav) playing successfully for task ${taskId}.`);
+        }).catch((e) => {
+          console.warn(`[Audio] HTML5 Audio play blocked or failed for task ${taskId}:`, e.message || e);
+          triggerAutoplayBlockedNotification(taskId, taskText);
+        });
+      } else {
+        console.log(`[Audio] HTML5 Audio playback initiated for task ${taskId}.`);
+      }
     } catch (e) {
-      console.warn("HTML5 Audio error:", e);
+      console.error("[Audio] Exception during HTML5 Audio playback:", e);
+      triggerAutoplayBlockedNotification(taskId, taskText);
     }
     try {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -881,7 +988,7 @@ var ReminderServiceModule = (() => {
             const gain1 = audioCtx.createGain();
             osc1.type = "square";
             osc1.frequency.setValueAtTime(880, now);
-            gain1.gain.setValueAtTime(0.4, now);
+            gain1.gain.setValueAtTime(0.3, now);
             gain1.gain.exponentialRampToValueAtTime(0.01, now + 0.18);
             osc1.connect(gain1);
             gain1.connect(audioCtx.destination);
@@ -891,22 +998,26 @@ var ReminderServiceModule = (() => {
             const gain2 = audioCtx.createGain();
             osc2.type = "square";
             osc2.frequency.setValueAtTime(1046.5, now + 0.22);
-            gain2.gain.setValueAtTime(0.4, now + 0.22);
+            gain2.gain.setValueAtTime(0.3, now + 0.22);
             gain2.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
             osc2.connect(gain2);
             gain2.connect(audioCtx.destination);
             osc2.start(now + 0.22);
             osc2.stop(now + 0.4);
           } catch (err) {
-            console.warn("Oscillator error:", err);
+            console.warn("[Audio] Web Audio oscillator pulse error:", err);
           }
         };
         audioCtx = new AudioContextClass();
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch((e) => console.warn("[Audio] AudioContext resume error:", e));
+        }
         playAlarmPulse();
         alarmInterval = setInterval(playAlarmPulse, 1e3);
+        console.log("[Audio] Web Audio API synthesized tone loop started.");
       }
     } catch (e) {
-      console.warn("AudioContext alarm error:", e);
+      console.warn("[Audio] Web Audio API context initialization failed:", e);
     }
     if ("vibrate" in navigator) {
       try {
@@ -915,17 +1026,19 @@ var ReminderServiceModule = (() => {
           navigator.vibrate([1e3, 500, 1e3, 500]);
         }, 3e3);
       } catch (e) {
-        console.warn("Vibration error:", e);
+        console.warn("[Audio] Vibration API error:", e);
       }
     }
     triggerAlarmUI(taskId, taskText);
   }
   function stopAlarmSound() {
+    console.log("[Audio] Stopping alarm sound and vibration.");
     if (activeAlarmAudioElement) {
       try {
         activeAlarmAudioElement.pause();
         activeAlarmAudioElement.currentTime = 0;
       } catch (e) {
+        console.warn("[Audio] Error pausing active alarm audio element:", e);
       }
       activeAlarmAudioElement = null;
     }
@@ -957,6 +1070,7 @@ var ReminderServiceModule = (() => {
     }
   }
   async function handleStopAlarm(taskId) {
+    console.log(`[Alarm Action] Stop requested for task ${taskId}`);
     stopAlarmSound();
     await cancelReminder(taskId);
     if (typeof window !== "undefined" && typeof window.onTaskAlarmStopped === "function") {
@@ -964,9 +1078,11 @@ var ReminderServiceModule = (() => {
     }
   }
   async function handleSnoozeAlarm(taskId, taskText) {
+    console.log(`[Alarm Action] Snooze (5 min) requested for task ${taskId}`);
     stopAlarmSound();
     await cancelReminder(taskId);
     const snoozeTime = new Date(Date.now() + 5 * 60 * 1e3).toISOString();
+    console.log(`[Alarm Action] Rescheduling reminder for task ${taskId} at snoozed timestamp: ${snoozeTime}`);
     if (typeof window !== "undefined" && typeof window.onTaskAlarmSnoozed === "function") {
       window.onTaskAlarmSnoozed(taskId, snoozeTime);
     } else {
@@ -977,6 +1093,7 @@ var ReminderServiceModule = (() => {
   async function showSnoozeConfirmation(taskText) {
     const title = "To-Do List";
     const message = `Reminder for "${taskText || "Task"}" snoozed for 5 minutes.`;
+    console.log(`[Snooze Confirmation] Displaying confirmation for "${taskText}"`);
     if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
       try {
         const confirmId = Math.floor(Math.random() * 9e5) + 1e5;
@@ -992,7 +1109,7 @@ var ReminderServiceModule = (() => {
           ]
         });
       } catch (e) {
-        console.warn("Failed to schedule snooze confirmation:", e);
+        console.warn("[Snooze Confirmation] Failed to schedule native snooze confirmation:", e);
       }
     } else if (swRegistration && swRegistration.showNotification) {
       try {
@@ -1002,7 +1119,7 @@ var ReminderServiceModule = (() => {
           tag: `snooze-confirm-${Date.now()}`
         });
       } catch (e) {
-        console.warn("SW notification error:", e);
+        console.warn("[Snooze Confirmation] SW notification error:", e);
       }
     } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
       try {
@@ -1011,12 +1128,13 @@ var ReminderServiceModule = (() => {
           icon: "icons/icon.png"
         });
       } catch (e) {
-        console.warn("Web notification error:", e);
+        console.warn("[Snooze Confirmation] Web notification error:", e);
       }
     }
   }
   function triggerAlarmUI(taskId, taskText) {
     if (typeof document === "undefined") return;
+    console.log(`[Alarm UI] Rendering foreground alarm modal overlay for task ${taskId}`);
     let modal = document.getElementById("todoAlarmModal");
     if (modal) modal.remove();
     modal = document.createElement("div");
@@ -1051,27 +1169,57 @@ var ReminderServiceModule = (() => {
       "'": "&#039;"
     })[m]);
   }
+  function executeReminder(task) {
+    if (!task || !task.id) return;
+    const taskIdStr = String(task.id);
+    scheduledTasksMap.delete(taskIdStr);
+    activeTimers.delete(taskIdStr);
+    const isHidden = typeof document !== "undefined" && (document.hidden || document.visibilityState === "hidden");
+    console.log(`[Reminder Execution] Triggering reminder for task ${task.id} ("${task.text}"). Display Mode: ${isHidden ? "BACKGROUND (Minimized)" : "FOREGROUND (Active)"}`);
+    startAlarmSound(task.id, task.text);
+    triggerWebNotification(task);
+  }
   async function scheduleReminder(task) {
-    if (!task || !task.id || !task.reminderAt || task.completed) {
+    if (!task || !task.id) {
+      console.warn("[Reminder Scheduling] Invalid task object provided.");
+      return;
+    }
+    const taskIdStr = String(task.id);
+    if (task.completed) {
+      console.log(`[Reminder Scheduling] Task ${task.id} ("${task.text}") is completed. Cancelling existing reminders.`);
+      await cancelReminder(task.id);
+      return;
+    }
+    if (!task.reminderAt) {
+      console.log(`[Reminder Scheduling] Task ${task.id} ("${task.text}") has no reminder date set. Cancelling existing reminders.`);
+      await cancelReminder(task.id);
       return;
     }
     const reminderDate = new Date(task.reminderAt);
     const now = /* @__PURE__ */ new Date();
     const delay = reminderDate.getTime() - now.getTime();
-    if (isNaN(reminderDate.getTime()) || delay <= 0) {
+    if (isNaN(reminderDate.getTime())) {
+      console.warn(`[Reminder Scheduling] Invalid reminder date format for task ${task.id}: "${task.reminderAt}"`);
       await cancelReminder(task.id);
       return;
     }
-    const notifId = getNotificationId(task.id);
+    if (delay <= 0) {
+      console.log(`[Reminder Scheduling] Reminder time for task ${task.id} (${task.reminderAt}) is in the past. Skipping timer creation.`);
+      await cancelReminder(task.id);
+      return;
+    }
     await cancelReminder(task.id);
     const formattedTime = formatReminderTime(task.reminderAt);
-    const notifTitle = "To-Do List \u2022 Todo Reminder";
-    const notifBody = `${task.text}
-\u23F0 ${formattedTime}`;
+    console.log(`[Reminder Scheduling] Scheduled reminder for task "${task.text}" (ID: ${task.id}) at ${task.reminderAt} (${formattedTime}). Triggers in ${(delay / 1e3).toFixed(1)}s.`);
+    scheduledTasksMap.set(taskIdStr, task);
     if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
       try {
         await setupAlarmChannelAndActions();
         await requestPermissions();
+        const notifId = getNotificationId(task.id);
+        const notifTitle = "To-Do List \u2022 Todo Reminder";
+        const notifBody = `${task.text}
+\u23F0 ${formattedTime}`;
         await LocalNotifications.schedule({
           notifications: [
             {
@@ -1096,16 +1244,15 @@ var ReminderServiceModule = (() => {
             }
           ]
         });
+        console.log(`[Reminder Scheduling] Native LocalNotification scheduled for task ${task.id}.`);
       } catch (err) {
-        console.warn("Failed to schedule native exact alarm:", err);
+        console.warn("[Reminder Scheduling] Failed to schedule native exact alarm:", err);
       }
     }
     const timerId = setTimeout(() => {
-      startAlarmSound(task.id, task.text);
-      triggerWebNotification(task);
-      activeTimers.delete(task.id);
+      executeReminder(task);
     }, delay);
-    activeTimers.set(task.id, timerId);
+    activeTimers.set(taskIdStr, timerId);
   }
   function triggerWebNotification(task) {
     const formattedTime = formatReminderTime(task.reminderAt);
@@ -1123,28 +1270,35 @@ var ReminderServiceModule = (() => {
       ],
       data: { taskId: task.id, text: task.text }
     };
+    console.log(`[Notification] Triggering desktop system tray notification for task ${task.id}`);
     try {
       if (swRegistration && swRegistration.showNotification) {
         swRegistration.showNotification(title, options);
       } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
         const notif = new Notification(title, options);
         notif.onclick = () => {
+          window.focus();
           startAlarmSound(task.id, task.text);
         };
+      } else {
+        console.warn("[Notification] System tray notification cannot be shown (SW not ready or Permission not granted). Permission status:", typeof Notification !== "undefined" ? Notification.permission : "unsupported");
       }
     } catch (e) {
-      console.warn("Failed to display system tray notification:", e);
+      console.warn("[Notification] Failed to display system tray notification:", e);
     }
   }
   async function cancelReminder(taskId) {
     if (!taskId) return;
-    if (activeAlarmTaskId === taskId) {
+    const taskIdStr = String(taskId);
+    console.log(`[Reminder Service] Cancelling scheduled reminder for task ID: ${taskId}`);
+    if (activeAlarmTaskId === taskIdStr || activeAlarmTaskId === taskId) {
       stopAlarmSound();
     }
-    if (activeTimers.has(taskId)) {
-      clearTimeout(activeTimers.get(taskId));
-      activeTimers.delete(taskId);
+    if (activeTimers.has(taskIdStr)) {
+      clearTimeout(activeTimers.get(taskIdStr));
+      activeTimers.delete(taskIdStr);
     }
+    scheduledTasksMap.delete(taskIdStr);
     const notifId = getNotificationId(taskId);
     if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
       try {
@@ -1152,12 +1306,34 @@ var ReminderServiceModule = (() => {
           notifications: [{ id: notifId }]
         });
       } catch (err) {
-        console.warn("Failed to cancel native notification:", err);
+        console.warn("[Reminder Service] Failed to cancel native notification:", err);
       }
     }
   }
+  function checkOverdueReminders() {
+    if (scheduledTasksMap.size === 0) return;
+    const now = Date.now();
+    scheduledTasksMap.forEach((task, taskIdStr) => {
+      const reminderTime = new Date(task.reminderAt).getTime();
+      if (!isNaN(reminderTime) && reminderTime <= now) {
+        console.log(`[Reminder Service] Overdue reminder detected for task "${task.text}" (ID: ${taskIdStr}). Executing immediately.`);
+        cancelReminder(taskIdStr);
+        executeReminder(task);
+      }
+    });
+  }
+  if (typeof window !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        console.log("[Reminder Service] App tab became visible. Synchronizing reminders...");
+        checkOverdueReminders();
+      }
+    });
+    setInterval(checkOverdueReminders, 5e3);
+  }
   async function restoreReminders(tasks) {
     if (!Array.isArray(tasks)) return;
+    console.log(`[Reminder Service] Restoring reminders for ${tasks.length} task(s)...`);
     await initNotificationSystem();
     await setupAlarmChannelAndActions();
     for (const task of tasks) {
