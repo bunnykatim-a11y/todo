@@ -23,6 +23,16 @@ let isAudioPreloaded = false;
 let userInteracted = false;
 
 /**
+ * Check if running on native Capacitor platform or with LocalNotifications plugin available
+ */
+function isNativePlatform() {
+  return (
+    Capacitor.isNativePlatform() ||
+    (typeof window !== 'undefined' && window.Capacitor && window.Capacitor.isPluginAvailable('LocalNotifications'))
+  );
+}
+
+/**
  * Setup Audio Preloading & Interaction Listeners
  */
 function setupAudioPreloading() {
@@ -152,69 +162,70 @@ function getNotificationId(taskId) {
  */
 async function setupAlarmChannelAndActions() {
   try {
-    if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
+    if (isNativePlatform()) {
       console.log('[Native Channel] Setting up Capacitor LocalNotification channels and actions.');
       
       // Dedicated high-priority notification channel named "Reminders"
-      await LocalNotifications.createChannel({
-        id: 'reminders_channel',
-        name: 'Reminders',
-        description: 'High priority scheduled task reminders and alarm notifications',
-        importance: 5, // MAX importance (status bar & heads-up display)
-        visibility: 1, // PUBLIC on lockscreen & status bar
-        sound: 'alarm.wav',
-        vibration: true,
-        lights: true,
-        lightColor: '#6366f1'
-      });
+      try {
+        await LocalNotifications.createChannel({
+          id: 'reminders_channel',
+          name: 'Reminders',
+          description: 'High priority scheduled task reminders and alarm notifications',
+          importance: 5, // MAX importance (status bar & heads-up display)
+          visibility: 1, // PUBLIC on lockscreen & status bar
+          sound: 'alarm.wav',
+          vibration: true,
+          lights: true,
+          lightColor: '#6366f1'
+        });
+        console.log('[Native Channel] Notification channel "reminders_channel" configured successfully.');
+      } catch (chErr) {
+        console.warn('[Native Channel] Error creating "reminders_channel":', chErr);
+      }
 
-      await LocalNotifications.createChannel({
-        id: 'todo_alarm_channel',
-        name: 'Reminders',
-        description: 'High priority scheduled task reminders and alarm notifications',
-        importance: 5,
-        visibility: 1,
-        sound: 'alarm.wav',
-        vibration: true,
-        lights: true,
-        lightColor: '#6366f1'
-      });
+      try {
+        await LocalNotifications.registerActionTypes({
+          types: [
+            {
+              id: 'ALARM_ACTIONS',
+              actions: [
+                {
+                  id: 'stop',
+                  title: 'Stop',
+                  foreground: false
+                },
+                {
+                  id: 'snooze',
+                  title: 'Snooze',
+                  foreground: false
+                }
+              ]
+            }
+          ]
+        });
+        console.log('[Native Channel] Registered ALARM_ACTIONS (Stop & Snooze) successfully.');
+      } catch (actErr) {
+        console.warn('[Native Channel] Error registering ALARM_ACTIONS:', actErr);
+      }
 
-      await LocalNotifications.registerActionTypes({
-        types: [
-          {
-            id: 'ALARM_ACTIONS',
-            actions: [
-              {
-                id: 'stop',
-                title: 'Stop',
-                foreground: false
-              },
-              {
-                id: 'snooze',
-                title: 'Snooze',
-                foreground: false
-              }
-            ]
-          }
-        ]
-      });
-
-      LocalNotifications.removeAllListeners();
+      try {
+        await LocalNotifications.removeAllListeners();
+      } catch (e) {}
 
       await LocalNotifications.addListener('localNotificationReceived', (notification) => {
-        console.log('[Native Notification Received]', notification);
+        console.log('[Native Notification Received]', JSON.stringify(notification));
         const taskId = notification?.extra?.taskId || notification?.id;
         const taskText = notification?.extra?.text || notification?.body;
         startAlarmSound(taskId, taskText);
       });
 
       await LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
+        console.log('[Native Action Performed]', JSON.stringify(event));
         const { actionId, notification } = event;
         const taskId = notification?.extra?.taskId || notification?.id;
         const taskText = notification?.extra?.text || notification?.body;
 
-        console.log(`[Native Channel] Notification action triggered: ${actionId} for task ${taskId}`);
+        console.log(`[Native Action] Triggered actionId="${actionId}" for task ${taskId}`);
 
         if (actionId === 'stop') {
           handleStopAlarm(taskId);
@@ -234,13 +245,15 @@ async function setupAlarmChannelAndActions() {
  * Request notification permissions on launch or user action.
  */
 async function requestPermissions() {
+  console.log('[Notification Permissions] Checking notification permission status...');
   try {
-    if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
+    if (isNativePlatform()) {
       const status = await LocalNotifications.checkPermissions();
-      console.log(`[Notification Permissions] Capacitor native permission status: ${status.display}`);
+      console.log(`[Notification Permissions] Capacitor native permission status: ${JSON.stringify(status)}`);
       if (status.display !== 'granted') {
+        console.log('[Notification Permissions] Prompting user for native notification permissions...');
         const req = await LocalNotifications.requestPermissions();
-        console.log(`[Notification Permissions] Capacitor permission request result: ${req.display}`);
+        console.log(`[Notification Permissions] Capacitor permission request result: ${JSON.stringify(req)}`);
         return req.display;
       }
       return status.display;
@@ -253,11 +266,11 @@ async function requestPermissions() {
       }
       return Notification.permission;
     } else {
-      console.warn('[Notification Permissions] Notification API not supported in this browser.');
+      console.warn('[Notification Permissions] Notification API not supported in this environment.');
       return 'unsupported';
     }
   } catch (err) {
-    console.warn('[Notification Permissions] Error requesting notification permissions:', err);
+    console.error('[Notification Permissions] Exception requesting notification permissions:', err);
     return 'error';
   }
 }
@@ -536,7 +549,7 @@ async function showSnoozeConfirmation(taskText) {
 
   console.log(`[Snooze Confirmation] Displaying confirmation for "${taskText}"`);
 
-  if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
+  if (isNativePlatform()) {
     try {
       const confirmId = Math.floor(Math.random() * 900000) + 100000;
       await LocalNotifications.schedule({
@@ -545,8 +558,10 @@ async function showSnoozeConfirmation(taskText) {
             id: confirmId,
             title: title,
             body: message,
+            smallIcon: 'ic_stat_icon_config_sample',
+            iconColor: '#6366f1',
             schedule: { at: new Date(Date.now() + 200) },
-            channelId: 'todo_alarm_channel'
+            channelId: 'reminders_channel'
           }
         ]
       });
@@ -666,7 +681,7 @@ async function scheduleReminder(task) {
 
   const reminderDate = new Date(task.reminderAt);
   const now = new Date();
-  const delay = reminderDate.getTime() - now.getTime();
+  let delay = reminderDate.getTime() - now.getTime();
 
   if (isNaN(reminderDate.getTime())) {
     console.warn(`[Reminder Scheduling] Invalid reminder date format for task ${task.id}: "${task.reminderAt}"`);
@@ -674,39 +689,50 @@ async function scheduleReminder(task) {
     return;
   }
 
+  let targetScheduleDate = reminderDate;
+
   if (delay <= 0) {
-    console.log(`[Reminder Scheduling] Reminder time for task ${task.id} (${task.reminderAt}) is in the past. Skipping timer creation.`);
-    await cancelReminder(task.id);
-    return;
+    if (delay > -60000) {
+      console.log(`[Reminder Scheduling] Reminder time for task ${task.id} is slightly in the past (${delay}ms). Scheduling for immediate trigger (in 500ms).`);
+      targetScheduleDate = new Date(Date.now() + 500);
+      delay = 500;
+    } else {
+      console.log(`[Reminder Scheduling] Reminder time for task ${task.id} (${task.reminderAt}) is in the past. Skipping timer creation.`);
+      await cancelReminder(task.id);
+      return;
+    }
   }
 
   // Cancel prior reminder to prevent duplicates
   await cancelReminder(task.id);
 
   const formattedTime = formatReminderTime(task.reminderAt);
-  console.log(`[Reminder Scheduling] Scheduled reminder for task "${task.text}" (ID: ${task.id}) at ${task.reminderAt} (${formattedTime}). Triggers in ${(delay / 1000).toFixed(1)}s.`);
+  console.log(`[Reminder Scheduling] Scheduled reminder for task "${task.text}" (ID: ${task.id}) at ${targetScheduleDate.toISOString()} (${formattedTime}). Triggers in ${(delay / 1000).toFixed(1)}s.`);
 
   // Save to scheduled tasks registry
   scheduledTasksMap.set(taskIdStr, task);
 
   // 1. Android Native Exact Alarm via Capacitor LocalNotifications (System Notification Bar)
-  if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
+  if (isNativePlatform()) {
     try {
       await setupAlarmChannelAndActions();
-      await requestPermissions();
+      const permStatus = await requestPermissions();
+      console.log(`[Reminder Scheduling] Native permission status before schedule: ${permStatus}`);
 
       const notifId = getNotificationId(task.id);
-      const notifTitle = 'To-Do List • Todo Reminder';
+      const notifTitle = 'To-Do List • Reminders';
       const notifBody = `${task.text}\n⏰ ${formattedTime}`;
 
-      await LocalNotifications.schedule({
+      const schedulePayload = {
         notifications: [
           {
             id: notifId,
             title: notifTitle,
             body: notifBody,
+            smallIcon: 'ic_stat_icon_config_sample',
+            iconColor: '#6366f1',
             schedule: {
-              at: reminderDate,
+              at: targetScheduleDate,
               allowWhileIdle: true // Exact alarm execution in Doze mode
             },
             channelId: 'reminders_channel',
@@ -721,10 +747,46 @@ async function scheduleReminder(task) {
             }
           }
         ]
-      });
-      console.log(`[Reminder Scheduling] Native LocalNotification scheduled for task ${task.id}.`);
+      };
+
+      console.log(`[Reminder Scheduling] Calling LocalNotifications.schedule with payload:`, JSON.stringify(schedulePayload));
+      const res = await LocalNotifications.schedule(schedulePayload);
+      console.log(`[Reminder Scheduling] LocalNotifications.schedule SUCCESS:`, JSON.stringify(res));
     } catch (err) {
-      console.warn('[Reminder Scheduling] Failed to schedule native exact alarm:', err);
+      console.error(`[Reminder Scheduling] Native LocalNotifications.schedule ERROR for task ${task.id}:`, err);
+      // Fallback schedule without allowWhileIdle
+      try {
+        const notifId = getNotificationId(task.id);
+        const fallbackPayload = {
+          notifications: [
+            {
+              id: notifId,
+              title: 'To-Do List • Reminders',
+              body: `${task.text}\n⏰ ${formattedTime}`,
+              smallIcon: 'ic_stat_icon_config_sample',
+              iconColor: '#6366f1',
+              schedule: {
+                at: targetScheduleDate
+              },
+              channelId: 'reminders_channel',
+              actionTypeId: 'ALARM_ACTIONS',
+              sound: 'alarm.wav',
+              ongoing: false,
+              autoCancel: true,
+              extra: {
+                taskId: task.id,
+                text: task.text,
+                reminderAt: task.reminderAt
+              }
+            }
+          ]
+        };
+        console.log(`[Reminder Scheduling] Retrying with fallback schedule payload...`);
+        const fallbackRes = await LocalNotifications.schedule(fallbackPayload);
+        console.log(`[Reminder Scheduling] Fallback schedule SUCCESS:`, JSON.stringify(fallbackRes));
+      } catch (fallbackErr) {
+        console.error(`[Reminder Scheduling] Fallback schedule ALSO failed:`, fallbackErr);
+      }
     }
   }
 
