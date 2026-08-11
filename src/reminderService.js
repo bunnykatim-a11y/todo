@@ -80,6 +80,7 @@ async function initNotificationSystem() {
 
   setupAudioPreloading();
   await requestPermissions();
+  await setupAlarmChannelAndActions();
 
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     try {
@@ -153,12 +154,26 @@ async function setupAlarmChannelAndActions() {
   try {
     if (Capacitor.isNativePlatform() || window.Capacitor?.Plugins?.LocalNotifications) {
       console.log('[Native Channel] Setting up Capacitor LocalNotification channels and actions.');
+      
+      // Dedicated high-priority notification channel named "Reminders"
       await LocalNotifications.createChannel({
-        id: 'todo_alarm_channel',
-        name: 'Todo Alarm Reminders',
-        description: 'Loud alarm sound notifications for scheduled task reminders',
+        id: 'reminders_channel',
+        name: 'Reminders',
+        description: 'High priority scheduled task reminders and alarm notifications',
         importance: 5, // MAX importance (status bar & heads-up display)
         visibility: 1, // PUBLIC on lockscreen & status bar
+        sound: 'alarm.wav',
+        vibration: true,
+        lights: true,
+        lightColor: '#6366f1'
+      });
+
+      await LocalNotifications.createChannel({
+        id: 'todo_alarm_channel',
+        name: 'Reminders',
+        description: 'High priority scheduled task reminders and alarm notifications',
+        importance: 5,
+        visibility: 1,
         sound: 'alarm.wav',
         vibration: true,
         lights: true,
@@ -172,12 +187,12 @@ async function setupAlarmChannelAndActions() {
             actions: [
               {
                 id: 'stop',
-                title: '⏹️ Stop',
+                title: 'Stop',
                 foreground: false
               },
               {
                 id: 'snooze',
-                title: '💤 Snooze (5m)',
+                title: 'Snooze',
                 foreground: false
               }
             ]
@@ -186,6 +201,14 @@ async function setupAlarmChannelAndActions() {
       });
 
       LocalNotifications.removeAllListeners();
+
+      await LocalNotifications.addListener('localNotificationReceived', (notification) => {
+        console.log('[Native Notification Received]', notification);
+        const taskId = notification?.extra?.taskId || notification?.id;
+        const taskText = notification?.extra?.text || notification?.body;
+        startAlarmSound(taskId, taskText);
+      });
+
       await LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
         const { actionId, notification } = event;
         const taskId = notification?.extra?.taskId || notification?.id;
@@ -438,7 +461,21 @@ async function handleStopAlarm(taskId) {
   stopAlarmSound();
   await cancelReminder(taskId);
 
-  // Notify app to dismiss reminder in stored state & UI
+  try {
+    const saved = localStorage.getItem('todo_tasks');
+    if (saved) {
+      const tasks = JSON.parse(saved);
+      const task = tasks.find(t => String(t.id) === String(taskId));
+      if (task) {
+        task.reminderAt = null;
+        localStorage.setItem('todo_tasks', JSON.stringify(tasks));
+      }
+    }
+  } catch (e) {
+    console.warn('[Alarm Action] Error updating localStorage on stop:', e);
+  }
+
+  // Notify app to dismiss reminder in stored state & UI if window callback registered
   if (typeof window !== 'undefined' && typeof window.onTaskAlarmStopped === 'function') {
     window.onTaskAlarmStopped(taskId);
   }
@@ -458,12 +495,31 @@ async function handleSnoozeAlarm(taskId, taskText) {
   const snoozeTime = new Date(Date.now() + 5 * 60 * 1000).toISOString();
   console.log(`[Alarm Action] Rescheduling reminder for task ${taskId} at snoozed timestamp: ${snoozeTime}`);
 
-  // Notify app to update task reminder time to 5 mins from now
+  let snoozedTask = null;
+  try {
+    const saved = localStorage.getItem('todo_tasks');
+    if (saved) {
+      const tasks = JSON.parse(saved);
+      const task = tasks.find(t => String(t.id) === String(taskId));
+      if (task) {
+        task.reminderAt = snoozeTime;
+        localStorage.setItem('todo_tasks', JSON.stringify(tasks));
+        snoozedTask = task;
+      }
+    }
+  } catch (e) {
+    console.warn('[Alarm Action] Error updating localStorage on snooze:', e);
+  }
+
+  if (!snoozedTask) {
+    snoozedTask = { id: taskId, text: taskText || 'Todo Reminder', reminderAt: snoozeTime };
+  }
+
+  await scheduleReminder(snoozedTask);
+
+  // Notify app UI if running
   if (typeof window !== 'undefined' && typeof window.onTaskAlarmSnoozed === 'function') {
     window.onTaskAlarmSnoozed(taskId, snoozeTime);
-  } else {
-    // Schedule standalone snooze reminder
-    await scheduleReminder({ id: taskId, text: taskText || 'Todo Reminder', reminderAt: snoozeTime });
   }
 
   // Display Snooze Confirmation Notification
@@ -653,7 +709,7 @@ async function scheduleReminder(task) {
               at: reminderDate,
               allowWhileIdle: true // Exact alarm execution in Doze mode
             },
-            channelId: 'todo_alarm_channel',
+            channelId: 'reminders_channel',
             actionTypeId: 'ALARM_ACTIONS',
             sound: 'alarm.wav',
             ongoing: false,

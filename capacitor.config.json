@@ -1,0 +1,13 @@
+{
+  "appId": "com.todolist.app",
+  "appName": "To-Do List",
+  "webDir": "dist-web",
+  "bundledWebRuntime": false,
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_icon_config_sample",
+      "iconColor": "#6366f1",
+      "sound": "alarm.wav"
+    }
+  }
+}
