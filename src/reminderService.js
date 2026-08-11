@@ -26,10 +26,11 @@ let userInteracted = false;
  * Check if running on native Capacitor platform or with LocalNotifications plugin available
  */
 function isNativePlatform() {
-  return (
-    Capacitor.isNativePlatform() ||
-    (typeof window !== 'undefined' && window.Capacitor && window.Capacitor.isPluginAvailable('LocalNotifications'))
-  );
+  if (typeof window === 'undefined') return false;
+  const isCapNative = Capacitor.isNativePlatform();
+  const capPlatform = window.Capacitor?.platform;
+  const hasPlugin = window.Capacitor && window.Capacitor.isPluginAvailable && window.Capacitor.isPluginAvailable('LocalNotifications');
+  return isCapNative || capPlatform === 'android' || Boolean(hasPlugin);
 }
 
 /**
@@ -150,8 +151,8 @@ async function scheduleStartupTestNotification() {
       notifications: [
         {
           id: testNotifId,
-          title: 'To-Do List • Reminders Test',
-          body: 'Android notification system is active! (Triggers 10s after startup)',
+          title: 'Test Notification',
+          body: 'Android notification test',
           smallIcon: 'ic_stat_icon_config_sample',
           iconColor: '#6366f1',
           schedule: {
@@ -160,10 +161,10 @@ async function scheduleStartupTestNotification() {
           },
           channelId: 'reminders_channel',
           actionTypeId: 'ALARM_ACTIONS',
-          sound: 'alarm.wav',
+          sound: 'alarm',
           extra: {
             taskId: 'test_startup_id',
-            text: 'Startup Test Reminder'
+            text: 'Android notification test'
           }
         }
       ]
@@ -174,6 +175,36 @@ async function scheduleStartupTestNotification() {
     console.log('[Test Notification] LocalNotifications.schedule SUCCESS:', JSON.stringify(res));
   } catch (err) {
     console.error('[Test Notification] ERROR scheduling 10-second startup test notification:', err);
+    try {
+      const testNotifId = 999999;
+      const triggerTime = new Date(Date.now() + 10000);
+      const fallbackPayload = {
+        notifications: [
+          {
+            id: testNotifId,
+            title: 'Test Notification',
+            body: 'Android notification test',
+            smallIcon: 'ic_stat_icon_config_sample',
+            iconColor: '#6366f1',
+            schedule: {
+              at: triggerTime
+            },
+            channelId: 'reminders_channel',
+            actionTypeId: 'ALARM_ACTIONS',
+            sound: 'alarm',
+            extra: {
+              taskId: 'test_startup_id',
+              text: 'Android notification test'
+            }
+          }
+        ]
+      };
+      console.log('[Test Notification] Retrying test notification without allowWhileIdle...');
+      const fallbackRes = await LocalNotifications.schedule(fallbackPayload);
+      console.log('[Test Notification] Fallback test notification SUCCESS:', JSON.stringify(fallbackRes));
+    } catch (fbErr) {
+      console.error('[Test Notification] Fallback test notification ALSO FAILED:', fbErr);
+    }
   }
 }
 
@@ -224,13 +255,17 @@ async function setupAlarmChannelAndActions() {
       
       // Dedicated high-priority notification channel named "Reminders"
       try {
+        try {
+          await LocalNotifications.deleteChannel({ id: 'reminders_channel' });
+        } catch (delErr) {}
+
         await LocalNotifications.createChannel({
           id: 'reminders_channel',
           name: 'Reminders',
           description: 'High priority scheduled task reminders and alarm notifications',
           importance: 5, // MAX importance (status bar & heads-up display)
           visibility: 1, // PUBLIC on lockscreen & status bar
-          sound: 'alarm.wav',
+          sound: 'alarm',
           vibration: true,
           lights: true,
           lightColor: '#6366f1'
@@ -794,7 +829,7 @@ async function scheduleReminder(task) {
             },
             channelId: 'reminders_channel',
             actionTypeId: 'ALARM_ACTIONS',
-            sound: 'alarm.wav',
+            sound: 'alarm',
             ongoing: false,
             autoCancel: true,
             extra: {
@@ -827,7 +862,7 @@ async function scheduleReminder(task) {
               },
               channelId: 'reminders_channel',
               actionTypeId: 'ALARM_ACTIONS',
-              sound: 'alarm.wav',
+              sound: 'alarm',
               ongoing: false,
               autoCancel: true,
               extra: {
