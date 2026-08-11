@@ -788,8 +788,15 @@ var ReminderServiceModule = (() => {
   async function initNotificationSystem() {
     console.log("[Notification System] Initializing reminder and notification system...");
     setupAudioPreloading();
-    await requestPermissions();
+    const permStatus = await requestPermissions();
+    console.log("[Notification System] Initial permission status:", permStatus);
     await setupAlarmChannelAndActions();
+    if (isNativePlatform()) {
+      console.log("[Notification System] Native platform detected. Triggering 10s startup test notification timer...");
+      setTimeout(() => {
+        scheduleStartupTestNotification();
+      }, 1e3);
+    }
     if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
       try {
         console.log("[Service Worker] Registering Service Worker (sw.js)...");
@@ -812,6 +819,47 @@ var ReminderServiceModule = (() => {
       }
     } else {
       console.warn("[Service Worker] Service Worker API not supported in this browser environment.");
+    }
+  }
+  async function scheduleStartupTestNotification() {
+    if (!isNativePlatform()) {
+      console.log("[Test Notification] Skipped startup test notification (Not running on native Android platform).");
+      return;
+    }
+    console.log("[Test Notification] Scheduling 10-second startup test notification for Android device...");
+    try {
+      await setupAlarmChannelAndActions();
+      const permStatus = await requestPermissions();
+      console.log(`[Test Notification] Native permission status for test notification: ${permStatus}`);
+      const testNotifId = 999999;
+      const triggerTime = new Date(Date.now() + 1e4);
+      const testPayload = {
+        notifications: [
+          {
+            id: testNotifId,
+            title: "To-Do List \u2022 Reminders Test",
+            body: "Android notification system is active! (Triggers 10s after startup)",
+            smallIcon: "ic_stat_icon_config_sample",
+            iconColor: "#6366f1",
+            schedule: {
+              at: triggerTime,
+              allowWhileIdle: true
+            },
+            channelId: "reminders_channel",
+            actionTypeId: "ALARM_ACTIONS",
+            sound: "alarm.wav",
+            extra: {
+              taskId: "test_startup_id",
+              text: "Startup Test Reminder"
+            }
+          }
+        ]
+      };
+      console.log("[Test Notification] Scheduling test payload via LocalNotifications.schedule:", JSON.stringify(testPayload));
+      const res = await LocalNotifications.schedule(testPayload);
+      console.log("[Test Notification] LocalNotifications.schedule SUCCESS:", JSON.stringify(res));
+    } catch (err) {
+      console.error("[Test Notification] ERROR scheduling 10-second startup test notification:", err);
     }
   }
   function formatReminderTime(isoString) {
@@ -1456,6 +1504,7 @@ var ReminderServiceModule = (() => {
     requestPermissions,
     setupAlarmChannelAndActions,
     scheduleReminder,
+    scheduleStartupTestNotification,
     cancelReminder,
     restoreReminders,
     startAlarmSound,
